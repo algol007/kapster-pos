@@ -11,6 +11,8 @@ class ServiceDto {
   @IsString() @MinLength(2) name: string;
   @IsInt() @Min(0) price: number;
   @IsInt() @Min(5) @Max(480) durationMin: number;
+  /** Komisi khusus layanan ini (0-100). Kosongkan (null) untuk memakai komisi default kapster. */
+  @IsOptional() @IsInt() @Min(0) @Max(100) commissionPercent?: number | null;
 }
 class UpdateServiceDto extends PartialType(ServiceDto) {
   @IsOptional() @IsBoolean() active?: boolean;
@@ -21,6 +23,9 @@ class BarberDto {
   /** Isi email + password kalau kapster ini perlu login sendiri. */
   @IsOptional() @IsEmail() email?: string;
   @IsOptional() @MinLength(8) password?: string;
+}
+class PasswordDto {
+  @MinLength(8) password: string;
 }
 class UpdateBarberDto {
   @IsOptional() @IsString() @MinLength(2) name?: string;
@@ -63,6 +68,15 @@ export class BarbersController {
   }
   @Auth(Role.OWNER) @Delete(':id')
   async remove(@Param('id', ParseUUIDPipe) id: string) { await this.repo.update({ id }, { active: false }); return { ok: true }; }
+  /** Kapster lupa password: owner yang mengatur ulang. */
+  @Auth(Role.OWNER) @Patch(':id/password')
+  async resetPassword(@Param('id', ParseUUIDPipe) id: string, @Body() d: PasswordDto) {
+    const b = await this.repo.findOneBy({ id });
+    if (!b) throw new NotFoundException();
+    if (!b.userId) throw new BadRequestException('Kapster ini belum punya akun login');
+    await this.auth.setPassword(b.userId, d.password);
+    return { ok: true };
+  }
 }
 
 @Module({

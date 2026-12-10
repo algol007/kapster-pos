@@ -12,7 +12,8 @@
     "skipLibCheck": true,
     "strict": false,
     "strictNullChecks": true,
-    "incremental": true
+    "incremental": true,
+    "tsBuildInfoFile": "./dist/tsconfig.tsbuildinfo"
   },
   "include": ["src"]
 }

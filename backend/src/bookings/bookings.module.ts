@@ -27,7 +27,8 @@ import {
 } from "class-validator";
 import { Between, DataSource, EntityManager, Repository } from "typeorm";
 import { Auth, AuthUser, CurrentUser } from "../auth/guards";
-import { dayRange } from "../common";
+import { dayRange, localParts } from "../common";
+import { ScheduleModule, ScheduleService } from "../schedule/schedule.module";
 import {
   Barber,
   Booking,
@@ -58,18 +59,15 @@ const MIN_CANCEL_NOTICE_MS = 60 * 60 * 1000; // pelanggan hanya bisa batal minim
 @Injectable()
 export class BookingsService {
   private off: number;
-  private open: number;
-  private close: number;
   constructor(
     @InjectRepository(Booking) private repo: Repository<Booking>,
     @InjectRepository(Barber) private barbers: Repository<Barber>,
     @InjectRepository(Service) private services: Repository<Service>,
     private ds: DataSource,
+    private schedule: ScheduleService,
     cfg: ConfigService,
   ) {
     this.off = Number(cfg.get("SHOP_TZ_OFFSET_MIN") ?? 420);
-    this.open = Number(cfg.get("SHOP_OPEN_HOUR") ?? 10);
-    this.close = Number(cfg.get("SHOP_CLOSE_HOUR") ?? 21);
   }
 
   private busy(em: EntityManager, barberId: string, from: Date, to: Date) {
@@ -94,11 +92,14 @@ export class BookingsService {
   async availability(q: AvailabilityQuery) {
     const { barber, service } = await this.load(q.barberId, q.serviceId);
     const { start, end } = dayRange(q.date, this.off);
+    // Jam kerja per kapster (atau default toko); null berarti kapster libur atau toko tutup.
+    const hours = await this.schedule.hoursFor(barber.id, q.date);
+    if (!hours) return [];
     const taken = await this.busy(this.repo.manager, barber.id, start, end);
     const slots: { startsAt: Date; endsAt: Date }[] = [];
     for (
-      let m = this.open * 60;
-      m + service.durationMin <= this.close * 60;
+      let m = hours.open;
+      m + service.durationMin <= hours.close;
       m += STEP
     ) {
       const s = new Date(start.getTime() + m * 60000);
@@ -116,14 +117,17 @@ export class BookingsService {
     const e = new Date(s.getTime() + service.durationMin * 60000);
     if (s <= new Date())
       throw new BadRequestException("Waktu booking harus di masa depan");
-    const local = (((s.getTime() / 60000 + this.off) % 1440) + 1440) % 1440; // menit sejak 00:00 waktu toko
+    const at = localParts(s, this.off); // tanggal dan menit sejak 00:00 waktu toko
+    const hours = await this.schedule.hoursFor(barber.id, at.date);
+    if (!hours) throw new BadRequestException("Kapster libur pada tanggal ini");
     if (
-      local % STEP !== 0 ||
-      local < this.open * 60 ||
-      local + service.durationMin > this.close * 60
+      s.getTime() % 60000 !== 0 ||
+      (at.minutes - hours.open) % STEP !== 0 ||
+      at.minutes < hours.open ||
+      at.minutes + service.durationMin > hours.close
     )
       throw new BadRequestException(
-        "Di luar jam buka, atau bukan kelipatan 60 menit",
+        `Di luar jam kerja kapster, atau bukan kelipatan ${STEP} menit dari jam buka`,
       );
 
     return this.ds.transaction(async (em) => {
@@ -244,7 +248,10 @@ export class BookingsController {
 }
 
 @Module({
-  imports: [TypeOrmModule.forFeature([Booking, Barber, Service, User])],
+  imports: [
+    TypeOrmModule.forFeature([Booking, Barber, Service, User]),
+    ScheduleModule,
+  ],
   providers: [BookingsService],
   controllers: [BookingsController],
 })

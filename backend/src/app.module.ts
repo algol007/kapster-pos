@@ -4,7 +4,9 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { AuthModule } from './auth/auth.module';
 import { BookingsModule } from './bookings/bookings.module';
 import { CatalogModule } from './catalog/catalog.module';
-import { Barber, Booking, Service, Transaction, TxItem, User } from './entities';
+import { join } from 'path';
+import { ENTITIES } from './entities';
+import { ScheduleModule } from './schedule/schedule.module';
 import { SalesModule } from './sales/sales.module';
 
 @Module({
@@ -15,14 +17,17 @@ import { SalesModule } from './sales/sales.module';
       useFactory: (c: ConfigService) => ({
         type: 'postgres' as const,
         url: c.getOrThrow('DATABASE_URL'),
-        entities: [User, Service, Barber, Transaction, TxItem, Booking],
-        // synchronize hanya untuk development. Pakai migration di production.
-        synchronize: c.get('NODE_ENV') !== 'production',
+        entities: ENTITIES,
+        // Skema dikelola migration (src/migrations). Migration yang belum jalan dieksekusi otomatis saat server start.
+        synchronize: false,
+        migrations: [join(__dirname, 'migrations', '*.js')],
+        migrationsRun: true,
       }),
     }),
     AuthModule,
     CatalogModule,
     SalesModule,
+    ScheduleModule,
     BookingsModule,
   ],
 })

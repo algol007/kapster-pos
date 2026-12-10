@@ -1,4 +1,4 @@
-import { Body, ConflictException, Controller, Get, Injectable, Module, OnModuleInit, Post, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, Body, ConflictException, Controller, Get, Injectable, Module, OnModuleInit, Post, UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtModule, JwtService } from '@nestjs/jwt';
 import { PassportModule, PassportStrategy } from '@nestjs/passport';
@@ -15,6 +15,10 @@ export class RegisterDto {
   @MinLength(8) password: string;
   @IsString() @MinLength(2) name: string;
   @IsOptional() @IsString() phone?: string;
+}
+class ChangePasswordDto {
+  @IsString() oldPassword: string;
+  @MinLength(8) newPassword: string;
 }
 class LoginDto {
   @IsEmail() email: string;
@@ -43,6 +47,17 @@ export class AuthService implements OnModuleInit {
     return this.users.save(
       this.users.create({ email, name: d.name, phone: d.phone ?? null, role, passwordHash: await bcrypt.hash(d.password, 10) }),
     );
+  }
+
+  async setPassword(userId: string, password: string) {
+    await this.users.update({ id: userId }, { passwordHash: await bcrypt.hash(password, 10) });
+  }
+
+  async changePassword(userId: string, oldPassword: string, newPassword: string) {
+    const u = await this.users.createQueryBuilder('u').addSelect('u.passwordHash').where('u.id = :id', { id: userId }).getOne();
+    if (!u || !(await bcrypt.compare(oldPassword, u.passwordHash))) throw new BadRequestException('Password lama salah');
+    await this.setPassword(userId, newPassword);
+    return { ok: true };
   }
 
   private token(u: User) {
@@ -79,6 +94,7 @@ export class AuthController {
   @Post('register') register(@Body() d: RegisterDto) { return this.s.register(d); }
   @Post('login') login(@Body() d: LoginDto) { return this.s.login(d); }
   @Auth() @Get('me') me(@CurrentUser() u: AuthUser) { return this.users.findOneByOrFail({ id: u.id }); }
+  @Auth() @Post('change-password') changePassword(@CurrentUser() u: AuthUser, @Body() d: ChangePasswordDto) { return this.s.changePassword(u.id, d.oldPassword, d.newPassword); }
 }
 
 @Module({
