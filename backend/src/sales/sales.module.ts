@@ -1,11 +1,11 @@
-import { BadRequestException, Body, Controller, Delete, Get, Injectable, Module, Param, ParseUUIDPipe, Post, Query } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, Injectable, Module, NotFoundException, Param, ParseUUIDPipe, Post, Query } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository, TypeOrmModule } from '@nestjs/typeorm';
 import { Type } from 'class-transformer';
-import { ArrayMinSize, IsArray, IsEnum, IsInt, IsOptional, IsString, IsUUID, Max, Min, ValidateNested } from 'class-validator';
+import { ArrayMinSize, IsArray, IsEnum, IsInt, IsOptional, IsString, IsUUID, Max, MaxLength, Min, MinLength, ValidateNested } from 'class-validator';
 import { Between, In, Repository } from 'typeorm';
 import { Auth, AuthUser, CurrentUser } from '../auth/guards';
-import { dayRange } from '../common';
+import { commissionOf, dayRange } from '../common';
 import { Barber, Booking, BookingStatus, Method, Role, Service, Transaction, TxItem } from '../entities';
 
 class ItemDto {
@@ -18,6 +18,10 @@ class TxDto {
   @IsEnum(Method) method: Method;
   @IsArray() @ArrayMinSize(1) @ValidateNested({ each: true }) @Type(() => ItemDto) items: ItemDto[];
   @IsOptional() @IsUUID() bookingId?: string; // kalau transaksi berasal dari booking, otomatis ditandai selesai
+}
+
+class VoidDto {
+  @IsString() @MinLength(3) @MaxLength(200) reason: string;
 }
 
 @Injectable()
@@ -43,13 +47,16 @@ export class SalesService {
     const items = d.items.map((i) => {
       const s = svcs.find((x) => x.id === i.serviceId);
       if (!s) throw new BadRequestException('Layanan tidak ditemukan');
-      return Object.assign(new TxItem(), { name: s.name, price: s.price, qty: i.qty });
+      // Komisi layanan (kalau ada) menggantikan komisi default kapster.
+      const commission = commissionOf(s.price * i.qty, s.commissionPercent ?? barber.commissionPercent);
+      return Object.assign(new TxItem(), { name: s.name, price: s.price, qty: i.qty, commission });
     });
     const total = items.reduce((a, i) => a + i.price * i.qty, 0);
+    const commission = items.reduce((a, i) => a + i.commission, 0);
     const saved = await this.tx.save(
       this.tx.create({
         barber, customerName: d.customerName ?? null, method: d.method, total, items,
-        commission: Math.round((total * barber.commissionPercent) / 100),
+        commission,
       }),
     );
     if (d.bookingId) await this.bookings.update({ id: d.bookingId }, { status: BookingStatus.DONE });
@@ -62,7 +69,8 @@ export class SalesService {
   }
 
   async daily(date?: string) {
-    const list = await this.list(date);
+    const all = await this.list(date);
+    const list = all.filter((t) => !t.voidedAt); // transaksi void tidak dihitung
     const total = list.reduce((a, t) => a + t.total, 0);
     const commission = list.reduce((a, t) => a + t.commission, 0);
     const byMethod: Record<string, number> = {};
@@ -78,10 +86,19 @@ export class SalesService {
       count: list.length, total, average: list.length ? Math.round(total / list.length) : 0,
       commission, afterCommission: total - commission,
       byMethod, byBarber: [...byBarber.values()],
+      voided: { count: all.length - list.length, total: all.filter((t) => t.voidedAt).reduce((a, t) => a + t.total, 0) },
     };
   }
 
-  async remove(id: string) { await this.tx.delete({ id }); return { ok: true }; }
+  async voidTx(u: AuthUser, id: string, reason: string) {
+    const t = await this.tx.findOneBy({ id });
+    if (!t) throw new NotFoundException();
+    if (t.voidedAt) throw new BadRequestException('Transaksi ini sudah di-void');
+    t.voidedAt = new Date();
+    t.voidReason = reason;
+    t.voidedBy = u.id;
+    return this.tx.save(t);
+  }
 }
 
 @Controller()
@@ -89,7 +106,8 @@ export class SalesController {
   constructor(private s: SalesService) {}
   @Auth(Role.OWNER, Role.BARBER) @Post('transactions') create(@CurrentUser() u: AuthUser, @Body() d: TxDto) { return this.s.create(u, d); }
   @Auth(Role.OWNER) @Get('transactions') list(@Query('date') date?: string) { return this.s.list(date); }
-  @Auth(Role.OWNER) @Delete('transactions/:id') remove(@Param('id', ParseUUIDPipe) id: string) { return this.s.remove(id); }
+  @Auth(Role.OWNER) @Post('transactions/:id/void')
+  voidTx(@CurrentUser() u: AuthUser, @Param('id', ParseUUIDPipe) id: string, @Body() d: VoidDto) { return this.s.voidTx(u, id, d.reason); }
   @Auth(Role.OWNER) @Get('reports/daily') daily(@Query('date') date?: string) { return this.s.daily(date); }
 }
 
